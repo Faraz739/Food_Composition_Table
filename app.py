@@ -471,18 +471,26 @@ def toks(s):
 def init_index():
     try:
         t0 = time.time()
+        STATE["progress"] = "building documents"
         from fastembed import TextEmbedding
         foods, docs = build_documents()
         log.info("Built %d chunks (%d foods). Loading embedder %s ...", len(docs), len(foods), EMBED_MODEL)
-        emb = TextEmbedding(model_name=EMBED_MODEL)
+        STATE["progress"] = "loading embedding model"
+        emb = TextEmbedding(model_name=EMBED_MODEL, threads=1)
+        log.info("Embedder loaded, embedding chunks ...")
         texts = [d[1] for d in docs]
-        vecs = np.array(list(emb.embed(texts, batch_size=32)), dtype="float32")
+        out, B = [], 16
+        for i in range(0, len(texts), B):
+            out.extend(list(emb.embed(texts[i:i + B], batch_size=B)))
+            STATE["progress"] = f"embedding {min(i + B, len(texts))}/{len(texts)}"
+            log.info("Embedded %d/%d", min(i + B, len(texts)), len(texts))
+        vecs = np.array(out, dtype="float32")
         faiss.normalize_L2(vecs)
         index = faiss.IndexFlatIP(vecs.shape[1])
         index.add(vecs)
         name_toks = [toks(f["name"] + " " + f["urdu"]) for f in foods]
         STATE.update(foods=foods, docs=docs, index=index, embedder=emb, name_toks=name_toks,
-                     ready=True, t=time.time() - t0)
+                     ready=True, t=time.time() - t0, progress="ready")
         log.info("Index ready: %d vectors, dim %d, %.1fs", index.ntotal, vecs.shape[1], STATE["t"])
     except Exception as e:  # noqa
         STATE["error"] = repr(e)
@@ -614,7 +622,8 @@ def home():
 
 @app.get("/health")
 def health():
-    return jsonify(ready=STATE["ready"], error=STATE["error"], chunks=len(STATE["docs"]))
+    return jsonify(ready=STATE["ready"], error=STATE["error"], chunks=len(STATE["docs"]),
+                   progress=STATE.get("progress", "starting"))
 
 @app.post("/ask")
 def ask():

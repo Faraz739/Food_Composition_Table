@@ -1,0 +1,6 @@
+flask>=3.0
+gunicorn>=22.0
+groq>=0.11
+faiss-cpu>=1.8.0
+fastembed>=0.3.6
+numpy>=1.26

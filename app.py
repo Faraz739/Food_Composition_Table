@@ -9,6 +9,7 @@ transcribed into this file. Embeddings/FAISS index are built at startup.
 import os, re, sys, json, time, threading, logging
 import numpy as np
 import faiss
+faiss.omp_set_num_threads(1)
 from flask import Flask, request, jsonify, Response
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")   # keep RAM/CPU low on free tiers

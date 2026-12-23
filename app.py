@@ -25,8 +25,9 @@ log = logging.getLogger("nutribot")
 # CONFIG
 # ----------------------------------------------------------------------------
 EMBED_MODEL = os.getenv("EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-GROQ_MODELS = [m.strip() for m in os.getenv(
-    "GROQ_MODEL", "llama-3.3-70b-versatile,llama-3.1-8b-instant").split(",") if m.strip()]
+PREFERRED_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+                    "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+_SKIP = ("whisper", "tts", "guard", "orpheus", "playai", "safeguard", "embed", "distil")
 TOP_K = int(os.getenv("TOP_K", "8"))
 MAX_CHUNKS = int(os.getenv("MAX_CHUNKS", "12"))
 
@@ -582,6 +583,27 @@ def groq_client():
         _client = Groq(api_key=key)
     return _client
 
+_models_cache = {"t": 0.0, "ids": []}
+
+def pick_models():
+    """Preferred models first, filtered by what your Groq key can actually use right now."""
+    env = [m.strip() for m in os.getenv("GROQ_MODEL", "").split(",") if m.strip()]
+    wanted = env + [m for m in PREFERRED_MODELS if m not in env]
+    if time.time() - _models_cache["t"] > 600:
+        try:
+            ids = [m.id for m in groq_client().models.list().data]
+            _models_cache.update(t=time.time(), ids=ids)
+            log.info("Groq models available: %s", ids)
+        except Exception as e:  # noqa
+            log.warning("Could not list Groq models: %s", e)
+            _models_cache["t"] = time.time()
+    avail = _models_cache["ids"]
+    if not avail:
+        return wanted
+    ordered = [m for m in wanted if m in avail]
+    ordered += [m for m in avail if m not in ordered and not any(s in m.lower() for s in _SKIP)]
+    return ordered or wanted
+
 def answer(question, history=None):
     """Returns (answer_text, [source titles])."""
     question = (question or "").strip()
@@ -596,11 +618,20 @@ def answer(question, history=None):
     msgs += [{"role": m["role"], "content": str(m["content"])[:1500]} for m in history]
     msgs.append({"role": "user", "content": question})
     last = None
-    for model in GROQ_MODELS:
+    try:
+        models = pick_models()
+    except Exception as e:  # noqa  (e.g. missing API key)
+        return f"Groq setup error: {e}", []
+    for model in models[:4]:
         try:
-            r = groq_client().chat.completions.create(model=model, messages=msgs,
-                                                       temperature=0.1, max_tokens=900)
-            return r.choices[0].message.content.strip(), [h[0] for h in hits]
+            kw = dict(model=model, messages=msgs, temperature=0.1, max_completion_tokens=2500)
+            if "gpt-oss" in model:                       # reasoning models: keep thinking short
+                kw["extra_body"] = {"reasoning_effort": "low"}
+            r = groq_client().chat.completions.create(**kw)
+            text = (r.choices[0].message.content or "").strip()
+            if text:
+                return text, [h[0] for h in hits]
+            last = "empty response"
         except Exception as e:  # noqa
             last = e
             log.warning("Groq model %s failed: %s", model, e)
